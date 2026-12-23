@@ -23,6 +23,9 @@ dialog{width:min(94vw,520px);border:2px solid #c9a227;border-radius:10px}label{d
 body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 input,select,textarea{font-size:16px}button,.btn{min-height:44px;touch-action:manipulation}
 #wrap{height:60svh}dialog{max-height:85svh;overflow:auto}
+.tag{display:inline-block;color:#fff;border-radius:12px;padding:1px 10px;margin:2px;font-size:13px}
+.th{width:72px;height:72px;object-fit:cover;border-radius:6px;margin:3px}.ph{display:inline-block}.ph button{display:block;min-height:32px;background:#c62828}
+#view img{max-width:100%;max-height:75svh}
 @media(min-width:800px){main{display:grid;grid-template-columns:360px 1fr;height:calc(100vh - 55px)}#side{overflow:auto;order:-1}#wrap{height:100%}}
 </style>
 </head>
@@ -38,11 +41,12 @@ input,select,textarea{font-size:16px}button,.btn{min-height:44px;touch-action:ma
 <input id="fp" inputmode="numeric" placeholder="حداکثر قیمت (تومان)">
 </div>
 <button id="gps">موقعیت من</button><button id="exp">پشتیبان‌گیری</button><label class="btn">بازیابی<input type="file" id="imp" accept=".json,application/json" hidden></label>
-<p id="count"></p><div id="list"></div>
+<div id="legend"></div><p id="count"></p><div id="list"></div>
 </section>
 </main>
-<dialog id="dlg"><form method="dialog" id="form"><div id="fields"></div><menu><button value="save">ذخیره</button><button value="cancel" formnovalidate>انصراف</button></menu></form></dialog>
+<dialog id="dlg"><form method="dialog" id="form"><div id="fields"></div><div id="pics"></div><label class="btn">افزودن عکس<input type="file" id="addpic" accept="image/*" multiple hidden></label><menu><button value="save">ذخیره</button><button value="cancel" formnovalidate>انصراف</button></menu></form></dialog>
 <datalist id="hoods"></datalist>
+<dialog id="view" onclick="this.close()"><img id="big" alt="عکس ملک"></dialog>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 const TYPES=['خانه','ساختمان / آپارتمان','زمین کلنگی','زمین خالی','زمین قابل ساخت'];
@@ -51,13 +55,13 @@ const HOODS=['مدرس','دانشکده','استادان','والفجر','کوه
 // برای افزودن مشخصه‌ی جدید، فقط یک خط به این فهرست اضافه کنید
 const FIELDS=[
 ['type','نوع ملک',TYPES],
-['deal','نوع معامله',['فروش','رهن و اجاره','مشارکت در ساخت']],
+['deal','نوع معامله',['فروش','خرید','رهن و اجاره','مشارکت در ساخت']],
 ['status','وضعیت',['موجود','معامله شد']],
 ['zone','منطقه شهرداری',['نامشخص',...ZONES]],
 ['hood','محله'],['street','خیابان / معبر'],['alley','کوچه'],['plate','پلاک'],
 ['land','متراژ زمین (متر)','num'],['built','زیربنا (متر)','num'],['front','بر ملک (متر)','num'],['road','عرض معبر (متر)','num'],
-['deed','نوع سند'],['price','قیمت یا ودیعه (تومان)','num'],['rent','اجاره ماهانه (تومان)','num'],
-['owner','نام مالک'],['phone','تلفن مالک'],['note','توضیحات','long']];
+['deed','نوع سند'],['price','قیمت، ودیعه یا بودجه (تومان)','num'],['rent','اجاره ماهانه (تومان)','num'],
+['owner','نام مالک یا متقاضی'],['phone','تلفن'],['note','توضیحات','long']];
 
 const $=id=>document.getElementById(id), KEY='urmia-files';
 const en=s=>String(s??'').replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d));
@@ -65,7 +69,16 @@ const num=s=>parseFloat(en(s).replace(/٫/g,'.').replace(/[,٬\s]/g,''))||0;
 const norm=s=>en(s).replace(/ي/g,'ی').replace(/ك/g,'ک');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const opts=(a,v)=>a.map(o=>`<option${o===v?' selected':''}>${o}</option>`).join('');
-let items=[],editing;
+let items=[],editing,draft=[];
+const photos={};
+const COLORS={'فروش':'#1565c0','خرید':'#2e7d32','رهن و اجاره':'#e65100','مشارکت در ساخت':'#6a1b9a','معامله شد':'#757575'};
+const TCOLORS={'خانه':'#00838f','ساختمان / آپارتمان':'#5d4037','زمین کلنگی':'#c62828','زمین خالی':'#827717','زمین قابل ساخت':'#ad1457'};
+const tag=(t,c)=>`<span class="tag" style="background:${c||'#14285a'}">${esc(t)}</span>`;
+const db=new Promise((ok,no)=>{const q=indexedDB.open('urmia-photos',1);q.onupgradeneeded=()=>q.result.createObjectStore('p');q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)});
+const picFail=()=>alert('ذخیره‌ی عکس ممکن نشد. حافظه‌ی گوشی را بررسی کنید.');
+async function setPics(id,a){photos[id]=a;try{const t=(await db).transaction('p','readwrite'),st=t.objectStore('p');a.length?st.put(a,id):st.delete(id);t.onabort=picFail}catch(e){picFail()}}
+const shrink=f=>new Promise((ok,no)=>{const im=new Image();im.onload=()=>{const k=Math.min(1,1280/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=im.width*k;c.height=im.height*k;c.getContext('2d').drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(im.src);ok(c.toDataURL('image/jpeg',.7))};im.onerror=no;im.src=URL.createObjectURL(f)});
+function drawPics(){$('pics').innerHTML=draft.map((p,n)=>`<span class="ph"><img class="th" src="${esc(p)}"><button type="button" data-n="${n}">حذف عکس</button></span>`).join('')}
 try{items=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){}
 function save(){try{localStorage.setItem(KEY,JSON.stringify(items))}catch(e){alert('ذخیره روی این دستگاه ممکن نشد؛ پشتیبان بگیرید.')}}
 
@@ -78,7 +91,7 @@ L.control.layers({'نقشه خیابان‌ها':osm,'نقشه جایگزین':s
 const markers=L.layerGroup().addTo(map);
 
 function openForm(it){
-editing=it;
+editing=it;draft=[...(photos[it.id]||[])];drawPics();
 $('fields').innerHTML=FIELDS.map(([k,l,t])=>{
 const v=it[k]??'';
 const c=Array.isArray(t)?`<select name="${k}">${opts(t,v)}</select>`:t=='long'?`<textarea name="${k}">${esc(v)}</textarea>`:`<input name="${k}" value="${esc(v)}"${t=='num'?' inputmode="decimal"':''}${k=='hood'?' list="hoods"':''}>`;
@@ -89,6 +102,7 @@ $('dlg').onclose=()=>{
 if($('dlg').returnValue!='save')return;
 Object.assign(editing,Object.fromEntries(new FormData($('form'))));
 if(!items.includes(editing))items.push(editing);
+setPics(editing.id,draft);
 save();render();
 };
 
@@ -102,14 +116,17 @@ $('hoods').innerHTML=[...new Set([...HOODS,...items.map(i=>i.hood).filter(Boolea
 rows.forEach(i=>{
 const title=esc(i.type+' - '+(i.hood||'محله ثبت نشده'));
 const info=esc([i.deal,i.status,i.zone!='نامشخص'&&'منطقه '+i.zone,i.street,i.alley&&'کوچه '+i.alley,i.land&&i.land+' متر',i.price&&num(i.price).toLocaleString('fa-IR')+' تومان',i.owner,i.phone].filter(Boolean).join('، '));
-const m=L.circleMarker([i.lat,i.lng],{radius:9,color:'#14285a',fillColor:'#c9a227',fillOpacity:1}).bindPopup(`<b>${title}</b><br>${info}`).addTo(markers);
+const col=COLORS[i.status=='معامله شد'?i.status:i.deal]||'#14285a';
+const m=L.circleMarker([i.lat,i.lng],{radius:10,color:'#fff',weight:3,fillColor:col,fillOpacity:1}).bindPopup(`<b>${title}</b><br>${info}`).addTo(markers);
 const d=document.createElement('article');
-d.innerHTML=`<b>${title}</b><div>${info}</div><button>نمایش</button><button>ویرایش</button><button>انتقال به مرکز نقشه</button><button>حذف</button>`;
+d.style.cssText=`border-inline-start:6px solid ${col};padding-inline-start:8px`;
+d.innerHTML=`<b>${title}</b><div>${tag(i.status=='معامله شد'?i.status:i.deal,col)}${tag(i.type,TCOLORS[i.type])}</div><div>${info}</div><div>${(photos[i.id]||[]).map(p=>`<img class="th" src="${esc(p)}">`).join('')}</div><button>نمایش</button><button>ویرایش</button><button>انتقال به مرکز نقشه</button><button>حذف</button>`;
 const [show,edit,move,del]=d.querySelectorAll('button');
+d.querySelectorAll('.th').forEach(el=>el.onclick=()=>{$('big').src=el.src;$('view').showModal()});
 show.onclick=()=>{map.setView([i.lat,i.lng],18);m.openPopup();$('wrap').scrollIntoView()};
 edit.onclick=()=>openForm(i);
 move.onclick=()=>{if(confirm('موقعیت این ملک به مرکز نقشه منتقل شود؟')){Object.assign(i,map.getCenter());save();render()}};
-del.onclick=()=>{if(confirm('این فایل حذف شود؟')){items=items.filter(x=>x!==i);save();render()}};
+del.onclick=()=>{if(confirm('این فایل حذف شود؟')){items=items.filter(x=>x!==i);setPics(i.id,[]);save();render()}};
 $('list').append(d);
 });
 }
@@ -120,10 +137,18 @@ $('fz').innerHTML='<option value="">همه مناطق</option>'+ZONES.map(z=>`<o
 $('add').onclick=()=>{const c=map.getCenter();openForm({id:Date.now(),lat:c.lat,lng:c.lng})};
 $('gps').onclick=()=>map.locate({setView:true,maxZoom:18});
 map.on('locationerror',()=>alert('دسترسی به موقعیت ممکن نشد.'));
-$('exp').onclick=async()=>{const f=new File([JSON.stringify(items)],'urmia-files.json',{type:'application/json'});
+$('exp').onclick=async()=>{const f=new File([JSON.stringify(items.map(i=>({...i,photos:photos[i.id]})))],'urmia-files.json',{type:'application/json'});
 if(navigator.canShare?.({files:[f]}))try{return await navigator.share({files:[f]})}catch(e){if(e.name=='AbortError')return}
 const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;a.click()};
-$('imp').onchange=async e=>{try{const d=JSON.parse(await e.target.files[0].text()),ids=new Set(items.map(i=>i.id));items.push(...d.filter(i=>!ids.has(i.id)&&isFinite(i.lat)&&isFinite(i.lng)));save();render()}catch(err){alert('فایل پشتیبان معتبر نیست.')}e.target.value=''};
+$('imp').onchange=async e=>{try{const d=JSON.parse(await e.target.files[0].text()),ids=new Set(items.map(i=>i.id));for(const x of d){const{photos:p,...i}=x;if(!isFinite(i.lat)||!isFinite(i.lng))continue;
+if(!ids.has(i.id))items.push(i);
+if(Array.isArray(p)&&!photos[i.id])setPics(i.id,p.filter(u=>String(u).startsWith('data:image/')));}save();render()}catch(err){alert('فایل پشتیبان معتبر نیست.')}e.target.value=''};
+$('pics').onclick=e=>{const n=e.target.dataset.n;if(n!=null){draft.splice(n,1);drawPics()}};
+$('addpic').onchange=async e=>{const ok=$('form').querySelector('[value=save]');ok.disabled=true;
+for(const f of e.target.files){try{draft.push(await shrink(f))}catch(x){alert('این عکس خوانده نشد.')}}
+e.target.value='';ok.disabled=false;drawPics()};
+$('legend').innerHTML=Object.entries(COLORS).map(([t,c])=>tag(t,c)).join('');
+db.then(x=>{x.transaction('p').objectStore('p').openCursor().onsuccess=e=>{const c=e.target.result;if(c){photos[c.key]=c.value;c.continue()}else render()}}).catch(()=>{});
 render();
 navigator.storage?.persist?.();
 </script>
